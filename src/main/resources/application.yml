@@ -1,0 +1,46 @@
+server:
+  port: 8088
+
+spring:
+  application:
+    name: orionpay-merchant-settlement
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/orion_payments?currentSchema=core,ops,sales,accounting,audit}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:admin}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 20 # Aumentado para suportar threads simult�neas
+      minimum-idle: 5
+      idle-timeout: 30000
+
+  jpa:
+    database-platform: org.hibernate.dialect.PostgreSQLDialect
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: false
+        default_schema: ops
+
+  batch:
+    job:
+      enabled: false
+    jdbc:
+      initialize-schema: always
+
+# Configura��es customizadas da aplica��o
+app:
+  settlement:
+    cron: ${SETTLEMENT_CRON:0 * * * * ?}
+    chunk-size: 100 # Melhor performance para milh�es de linhas
+    max-threads: 10 # Processamento paralelo equilibrado
+
+logging:
+  level:
+    root: INFO
+    orionpay.merchant.settlement: DEBUG
+    org.springframework.batch: INFO
+  config: classpath:logback-spring.xml
