@@ -70,11 +70,11 @@ public class SettlementBatchConfig {
     @Bean
     public JdbcPagingItemReader<UUID> reader(PagingQueryProvider queryProvider) {
         return new JdbcPagingItemReaderBuilder<UUID>()
-                .name("transactionPagingReader")
+                .name("dueInstallmentPagingReader")
                 .dataSource(dataSource)
                 .queryProvider(queryProvider)
                 .pageSize(chunkSize)
-                .rowMapper((rs, rowNum) -> (UUID) rs.getObject("transaction_id"))
+                .rowMapper((rs, rowNum) -> rs.getObject("id", UUID.class))
                 .saveState(false)
                 .build();
     }
@@ -83,7 +83,8 @@ public class SettlementBatchConfig {
     public SqlPagingQueryProviderFactoryBean queryProvider() {
         SqlPagingQueryProviderFactoryBean factory = new SqlPagingQueryProviderFactoryBean();
         factory.setDataSource(dataSource);
-        factory.setSelectClause("SELECT transaction_id");
+        // Uma linha por PARCELA vencida (não por venda): cada parcela é creditada e paga separadamente.
+        factory.setSelectClause("SELECT id");
         factory.setFromClause("FROM ops.settlement_entry");
         // FILTRO DE SEGURANÇA: Apenas SCHEDULED e explicitamente NÃO ANTICIPATED
         factory.setWhereClause("""
@@ -94,7 +95,7 @@ public class SettlementBatchConfig {
             """);
         
         Map<String, Order> sortKeys = new HashMap<>();
-        sortKeys.put("transaction_id", Order.ASCENDING);
+        sortKeys.put("id", Order.ASCENDING);
         factory.setSortKeys(sortKeys);
         
         return factory;
@@ -103,11 +104,11 @@ public class SettlementBatchConfig {
     @Bean
     public ItemWriter<UUID> writer() {
         return items -> {
-            for (UUID transactionId : items) {
+            for (UUID settlementEntryId : items) {
                 try {
-                    settlementService.executeSettlement(transactionId);
+                    settlementService.executeSettlement(settlementEntryId);
                 } catch (Exception e) {
-                    log.error("Erro crítico na transação {}: {}", transactionId, e.getMessage());
+                    log.error("Erro crítico na parcela {}: {}", settlementEntryId, e.getMessage());
                     throw e;
                 }
             }

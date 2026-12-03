@@ -1,0 +1,59 @@
+-- Schema mínimo para os testes de integração da liquidação.
+-- Reflete as colunas usadas pelo serviço em orion_payments (merchant-service é o dono do schema),
+-- incluindo o índice único de reference_key (merchant-service: database/migration_db01_ledger_reference_key.sql).
+CREATE SCHEMA IF NOT EXISTS ops;
+CREATE SCHEMA IF NOT EXISTS accounting;
+CREATE SCHEMA IF NOT EXISTS core;
+
+CREATE TABLE IF NOT EXISTS ops.settlement_entry (
+    id UUID PRIMARY KEY,
+    transaction_id UUID NOT NULL,
+    merchant_id UUID NOT NULL,
+    installment_number INTEGER,
+    net_amount NUMERIC(19,4) NOT NULL,
+    expected_settlement_date TIMESTAMP NOT NULL,
+    status VARCHAR(255) NOT NULL,
+    is_blocked BOOLEAN,
+    paid_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT now(),
+    updated_at TIMESTAMP NOT NULL DEFAULT now(),
+    processed_at TIMESTAMP NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS accounting.ledger_account (
+    id UUID PRIMARY KEY,
+    merchant_id UUID NOT NULL UNIQUE,
+    balance NUMERIC(19,2) NOT NULL DEFAULT 0,
+    last_update TIMESTAMP,
+    version BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS accounting.journal (
+    id UUID PRIMARY KEY,
+    created_at TIMESTAMP,
+    description VARCHAR(255),
+    reference_id UUID,
+    reference_type VARCHAR(255)
+);
+
+CREATE TABLE IF NOT EXISTS accounting.ledger_entry (
+    id UUID PRIMARY KEY,
+    amount NUMERIC(38,2),
+    correlation_id UUID,
+    created_at TIMESTAMP,
+    description VARCHAR(255),
+    type VARCHAR(255),
+    version BIGINT,
+    journal_id UUID NOT NULL REFERENCES accounting.journal(id),
+    account_id UUID REFERENCES accounting.ledger_account(id),
+    available_at TIMESTAMP NOT NULL,
+    reference_key VARCHAR(150)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ledger_entry_reference_key
+    ON accounting.ledger_entry (reference_key) WHERE reference_key IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS core.transaction_status_projection (
+    transaction_id UUID PRIMARY KEY,
+    is_fully_settled BOOLEAN,
+    last_update TIMESTAMP
+);
