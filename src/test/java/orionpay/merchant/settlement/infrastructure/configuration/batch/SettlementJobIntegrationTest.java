@@ -60,6 +60,8 @@ class SettlementJobIntegrationTest {
         merchantId = UUID.randomUUID();
         accountId = UUID.randomUUID();
         jdbc.update("INSERT INTO accounting.ledger_account (id, merchant_id, balance) VALUES (?, ?, 0)", accountId, merchantId);
+        // DB-04: conta da casa que recebe a contrapartida da liquidação
+        jdbc.update("INSERT INTO accounting.ledger_account (id, account_code, kind, merchant_id, balance) VALUES (?, 'HOUSE_SETTLEMENT', 'HOUSE', NULL, 0)", UUID.randomUUID());
     }
 
     @Test
@@ -78,8 +80,15 @@ class SettlementJobIntegrationTest {
         assertThat(status(first)).isEqualTo("PAID");
         assertThat(status(second)).isEqualTo("SCHEDULED");
         assertThat(status(third)).isEqualTo("SCHEDULED");
-        assertThat(jdbc.queryForObject("SELECT reference_key FROM accounting.ledger_entry", String.class))
+        assertThat(jdbc.queryForObject("SELECT reference_key FROM accounting.ledger_entry WHERE account_id = ?", String.class, accountId))
                 .isEqualTo("CREDIT:" + first);
+        // DB-04: contrapartida em HOUSE_SETTLEMENT, mesmo journal, lado D, mesmo valor
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM accounting.ledger_entry h JOIN accounting.ledger_entry m ON m.journal_id = h.journal_id
+                 JOIN accounting.ledger_account a ON a.id = h.account_id
+                WHERE a.account_code = 'HOUSE_SETTLEMENT' AND h.side = 'D' AND m.side = 'C' AND h.amount = m.amount
+                  AND m.reference_key = ? AND h.reference_key = ?""", Integer.class,
+                "CREDIT:" + first, "CREDIT:" + first + ":HOUSE_SETTLEMENT")).isEqualTo(1);
         assertThat(fullySettled(sale)).isFalse();
     }
 
@@ -96,7 +105,7 @@ class SettlementJobIntegrationTest {
 
         // Then: cada parcela creditada uma única vez
         assertThat(balance()).isEqualByComparingTo("100.00");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM accounting.ledger_entry", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM accounting.ledger_entry WHERE account_id = ?", Integer.class, accountId)).isEqualTo(2);
         assertThat(status(first)).isEqualTo("PAID");
         assertThat(status(second)).isEqualTo("PAID");
         assertThat(fullySettled(sale)).isTrue();
@@ -108,7 +117,8 @@ class SettlementJobIntegrationTest {
         UUID sale = UUID.randomUUID();
         UUID due = installment(sale, 1, "50.00", LocalDateTime.now().minusDays(1));
         UUID journal = UUID.randomUUID();
-        jdbc.update("INSERT INTO accounting.journal (id, created_at, description, reference_id, reference_type) VALUES (?, now(), 'x', ?, 'SETTLEMENT')", journal, due);
+        // crédito anterior à V7 (um lado só): journal legado
+        jdbc.update("INSERT INTO accounting.journal (id, created_at, description, reference_id, reference_type, legacy) VALUES (?, now(), 'x', ?, 'SETTLEMENT', true)", journal, due);
         jdbc.update("""
                 INSERT INTO accounting.ledger_entry (id, amount, correlation_id, created_at, description, type, version, journal_id, account_id, available_at, reference_key)
                 VALUES (?, 50.00, ?, now(), 'crédito anterior', 'CREDIT', 0, ?, ?, now(), ?)""",
@@ -120,7 +130,7 @@ class SettlementJobIntegrationTest {
 
         // Then: não credita de novo, mas conclui a parcela
         assertThat(balance()).isEqualByComparingTo("50.00");
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM accounting.ledger_entry", Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM accounting.ledger_entry WHERE account_id = ?", Integer.class, accountId)).isEqualTo(1);
         assertThat(status(due)).isEqualTo("PAID");
     }
 

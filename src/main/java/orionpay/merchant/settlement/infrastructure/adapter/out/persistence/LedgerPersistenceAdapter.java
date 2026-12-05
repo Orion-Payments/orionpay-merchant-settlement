@@ -35,9 +35,20 @@ public class LedgerPersistenceAdapter implements LedgerRepositoryPort {
         // correlation_id = id da PARCELA; o índice único de reference_key barra um segundo crédito dela.
         jdbcTemplate.update("""
                 INSERT INTO accounting.ledger_entry
-                    (id, amount, correlation_id, created_at, description, type, version, journal_id, account_id, available_at, reference_key)
-                VALUES (?, ?, ?, now(), ?, 'CREDIT', 0, ?, ?, now(), ?)
+                    (id, amount, correlation_id, created_at, description, type, version, journal_id, account_id, available_at, reference_key, side)
+                VALUES (?, ?, ?, now(), ?, 'CREDIT', 0, ?, ?, now(), ?, 'C')
                 """, UUID.randomUUID(), installment.netAmount(), installment.id(), description, journalId, accountId, referenceKey);
+
+        // DB-04 (ADR 0003 do merchant-service): partida dobrada. Contrapartida em HOUSE_SETTLEMENT (liquidação a
+        // pagar), lado D, no mesmo journal. Sem ela a trigger trg_journal_balanced rejeita o journal no COMMIT.
+        UUID houseAccountId = jdbcTemplate.queryForObject(
+                "SELECT id FROM accounting.ledger_account WHERE account_code = 'HOUSE_SETTLEMENT'", UUID.class);
+        jdbcTemplate.update("""
+                INSERT INTO accounting.ledger_entry
+                    (id, amount, correlation_id, created_at, description, type, version, journal_id, account_id, available_at, reference_key, side)
+                VALUES (?, ?, ?, now(), ?, 'CREDIT', 0, ?, ?, now(), ?, 'D')
+                """, UUID.randomUUID(), installment.netAmount(), installment.id(), description, journalId, houseAccountId,
+                referenceKey + ":HOUSE_SETTLEMENT");
 
         jdbcTemplate.update("""
                 UPDATE accounting.ledger_account
