@@ -37,6 +37,9 @@ app:
     cron: ${SETTLEMENT_CRON:0 * * * * ?}
     chunk-size: 100 # Melhor performance para milh�es de linhas
     max-threads: 10 # Processamento paralelo equilibrado
+    # FIN-13 (ADR 0004 do merchant-service): so paga parcela de venda liquidada pela bandeira (MATCHED no interchange).
+    # false = paga so pela data (reverter o deploy sem mexer em codigo).
+    require-brand-settlement: ${SETTLEMENT_REQUIRE_BRAND_SETTLEMENT:true}
 
 logging:
   level:

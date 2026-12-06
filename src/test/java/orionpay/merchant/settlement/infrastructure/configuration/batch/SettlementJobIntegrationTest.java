@@ -25,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * DB-01 (ADR 0001 do merchant-service): a liquidação credita o saldo uma vez por parcela paga.
+ * FIN-13 (ADR 0004): e só paga parcela de venda que a bandeira liquidou (liquidação MATCHED no interchange).
  * Roda o job real contra Postgres.
  */
 @SpringBootTest(properties = "app.settlement.cron=-") // agendador desligado; o teste dispara o job
@@ -56,7 +57,7 @@ class SettlementJobIntegrationTest {
     @BeforeEach
     void setUp() {
         jobLauncherTestUtils.setJob(settlementJob);
-        jdbc.execute("TRUNCATE accounting.ledger_entry, accounting.journal, accounting.ledger_account, ops.settlement_entry, core.transaction_status_projection");
+        jdbc.execute("TRUNCATE accounting.ledger_entry, accounting.journal, accounting.ledger_account, ops.settlement_entry, core.transaction_status_projection, visa_interchange.visa_settlement_master");
         merchantId = UUID.randomUUID();
         accountId = UUID.randomUUID();
         jdbc.update("INSERT INTO accounting.ledger_account (id, merchant_id, balance) VALUES (?, ?, 0)", accountId, merchantId);
@@ -134,9 +135,75 @@ class SettlementJobIntegrationTest {
         assertThat(status(due)).isEqualTo("PAID");
     }
 
+    @Test
+    void shouldNotPayDueInstallment_WhenBrandHasNotSettledTheSale() throws Exception {
+        // Given (FIN-13): parcela vencida de uma venda que a Visa ainda não liquidou
+        UUID sale = UUID.randomUUID();
+        UUID due = installmentWithoutBrandSettlement(sale, 1, "80.00", LocalDateTime.now().minusDays(1));
+
+        // When
+        runJob();
+
+        // Then: o dinheiro não é liberado; a parcela espera a liquidação
+        assertThat(balance()).isEqualByComparingTo("0.00");
+        assertThat(status(due)).isEqualTo("SCHEDULED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM accounting.ledger_entry", Integer.class)).isZero();
+    }
+
+    @Test
+    void shouldNotPayDueInstallment_WhenBrandSettlementDiverges() throws Exception {
+        // Given: a Visa liquidou com divergência (DISPUTED) uma venda e não reconheceu a outra (UNMATCHED_VISA)
+        UUID disputed = UUID.randomUUID();
+        UUID disputedInstallment = installmentWithoutBrandSettlement(disputed, 1, "40.00", LocalDateTime.now().minusDays(1));
+        brandSettlement(disputed, "DISPUTED");
+        UUID unmatched = UUID.randomUUID();
+        UUID unmatchedInstallment = installmentWithoutBrandSettlement(unmatched, 1, "60.00", LocalDateTime.now().minusDays(1));
+        brandSettlement(unmatched, "UNMATCHED_VISA");
+
+        // When
+        runJob();
+
+        // Then: divergência não libera dinheiro
+        assertThat(balance()).isEqualByComparingTo("0.00");
+        assertThat(status(disputedInstallment)).isEqualTo("SCHEDULED");
+        assertThat(status(unmatchedInstallment)).isEqualTo("SCHEDULED");
+    }
+
+    @Test
+    void shouldPayDueInstallment_OnceTheBrandSettlementArrives() throws Exception {
+        // Given: parcela vencida esperando a bandeira
+        UUID sale = UUID.randomUUID();
+        UUID due = installmentWithoutBrandSettlement(sale, 1, "25.00", LocalDateTime.now().minusDays(1));
+        runJob();
+        assertThat(status(due)).isEqualTo("SCHEDULED");
+
+        // When: a liquidação chega e casa
+        brandSettlement(sale, "MATCHED");
+        runJob();
+
+        // Then
+        assertThat(status(due)).isEqualTo("PAID");
+        assertThat(balance()).isEqualByComparingTo("25.00");
+    }
+
     // ---------------------------------------------------------------- helpers
 
+    /** Parcela de venda já liquidada pela bandeira (MATCHED): o caso normal depois da ADR 0004. */
     private UUID installment(UUID sale, int number, String net, LocalDateTime due) {
+        UUID id = installmentWithoutBrandSettlement(sale, number, net, due);
+        if (jdbc.queryForObject("SELECT count(*) FROM visa_interchange.visa_settlement_master WHERE transaction_id_orionpay = ?",
+                Integer.class, sale.toString()) == 0) {
+            brandSettlement(sale, "MATCHED");
+        }
+        return id;
+    }
+
+    private void brandSettlement(UUID sale, String reconciliationStatus) {
+        jdbc.update("INSERT INTO visa_interchange.visa_settlement_master (transaction_id_orionpay, reconciliation_status) VALUES (?, ?)",
+                sale.toString(), reconciliationStatus);
+    }
+
+    private UUID installmentWithoutBrandSettlement(UUID sale, int number, String net, LocalDateTime due) {
         UUID id = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO ops.settlement_entry (id, transaction_id, merchant_id, installment_number, net_amount, expected_settlement_date, status)
