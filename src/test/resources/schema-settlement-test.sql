@@ -86,3 +86,12 @@ CREATE TABLE IF NOT EXISTS core.transaction_status_projection (
     is_fully_settled BOOLEAN,
     last_update TIMESTAMP
 );
+
+-- FIN-13 (ADR 0004 do merchant-service): liquidação da bandeira, tabela do orionpay-interchange-visa (só as colunas
+-- que o settlement-service lê). O job só paga parcela de venda com liquidação MATCHED.
+CREATE SCHEMA IF NOT EXISTS visa_interchange;
+CREATE TABLE IF NOT EXISTS visa_interchange.visa_settlement_master (
+    id BIGSERIAL PRIMARY KEY,
+    transaction_id_orionpay VARCHAR(50),
+    reconciliation_status VARCHAR(20) DEFAULT 'PENDING'
+);

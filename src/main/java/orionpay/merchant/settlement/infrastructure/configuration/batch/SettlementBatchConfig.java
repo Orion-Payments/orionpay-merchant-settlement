@@ -43,6 +43,14 @@ public class SettlementBatchConfig {
     @Value("${app.settlement.max-threads:10}")
     private int maxThreads;
 
+    /**
+     * FIN-13 (ADR 0004 do merchant-service): só paga parcela de venda que a bandeira liquidou e a conciliação casou
+     * (visa_interchange.visa_settlement_master com MATCHED, tabela do interchange, só leitura). Com false, volta a
+     * pagar só pela data; serve para reverter o deploy sem mexer em código.
+     */
+    @Value("${app.settlement.require-brand-settlement:true}")
+    private boolean requireBrandSettlement;
+
     @Bean
     public Job settlementJob(Step settlementStep) {
         return new JobBuilder("settlementJob", jobRepository)
@@ -87,15 +95,24 @@ public class SettlementBatchConfig {
         factory.setSelectClause("SELECT id");
         factory.setFromClause("FROM ops.settlement_entry");
         // FILTRO DE SEGURANÇA: Apenas SCHEDULED e explicitamente NÃO ANTICIPATED
-        factory.setWhereClause("""
-            WHERE status = 'SCHEDULED' 
-              AND status <> 'ANTICIPATED' 
-              AND expected_settlement_date <= CURRENT_TIMESTAMP 
+        String where = """
+            WHERE status = 'SCHEDULED'
+              AND status <> 'ANTICIPATED'
+              AND expected_settlement_date <= CURRENT_TIMESTAMP
               AND (is_blocked IS FALSE OR is_blocked IS NULL)
-            """);
+            """;
+        if (requireBrandSettlement) {
+            // FIN-13: venda sem liquidação da bandeira, ou com DISPUTED/UNMATCHED_VISA, espera; o dinheiro não sai.
+            where += """
+              AND EXISTS (SELECT 1 FROM visa_interchange.visa_settlement_master m
+                           WHERE m.transaction_id_orionpay = ops.settlement_entry.transaction_id::text
+                             AND m.reconciliation_status = 'MATCHED')
+            """;
+        }
+        factory.setWhereClause(where);
         
         Map<String, Order> sortKeys = new HashMap<>();
-        sortKeys.put("id", Order.ASCENDING);
+        sortKeys.put("id", Order.ASCENDING); // sem alias: a paginação lê a chave da linha pelo nome
         factory.setSortKeys(sortKeys);
         
         return factory;
