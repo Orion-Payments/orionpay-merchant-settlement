@@ -1,0 +1,9 @@
+# Fora da imagem: build local, IDE e segredos (application-secrets.yaml tem as senhas locais e iria para o jar)
+target/
+.git/
+.idea/
+.vscode/
+*.iml
+*.log
+**/application-secrets.yaml
+**/application-secrets.yml
